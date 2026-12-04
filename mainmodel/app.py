@@ -4,6 +4,7 @@ app.py - GPU 성능 예측 CLI 프로그램 (train.py가 만든 model.joblib을 
 세부 기능
   1. GPU 성능(FP32 GFLOPS) 예측
   2. 전력 효율(GFLOPS/W) 판정: 우수 / 보통 / 낮음
+  3. 두 GPU 비교: 예측 성능 + 월 전기요금 + 전기요금 대비 성능
 
 실행: python train.py 로 model.joblib을 먼저 만든 뒤 -> python app.py
 """
@@ -17,6 +18,8 @@ import pandas as pd
 
 BASE_DIR = Path(__file__).resolve().parent
 MODEL_PATH = BASE_DIR / "model.joblib"
+
+DEFAULT_RATE = 200.0  # 전기요금 기본값(원/kWh). 실행 중 직접 바꿔 입력할 수 있음
 
 LABELS = {
     "Year": "출시 연도",
@@ -89,6 +92,11 @@ def predict_gflops(bundle, spec):
     return float(bundle["model"].predict(row)[0])
 
 
+def monthly_cost(tdp_w, hours_per_day, days, rate):
+    """월 전기요금(원) = TDP(kW) x 하루 사용시간 x 일수 x kWh당 요금"""
+    return tdp_w / 1000 * hours_per_day * days * rate
+
+
 # ---------------------------------------------------------------------------
 # 세부 기능 1: 성능 예측
 # ---------------------------------------------------------------------------
@@ -124,6 +132,44 @@ def feature_efficiency(bundle):
 
 
 # ---------------------------------------------------------------------------
+# 세부 기능 3: 두 GPU 비교 (성능 + 전기요금 + 전기요금 대비 성능)
+# ---------------------------------------------------------------------------
+def feature_compare(bundle):
+    spec_a = ask_gpu(bundle, "GPU A")
+    spec_b = ask_gpu(bundle, "GPU B")
+
+    print("\n[사용 조건]")
+    hours = read_number("  하루 사용 시간(시간, 최대 24): ", max_value=24)
+    days = read_number("  한 달 사용 일수(일, 최대 31): ", max_value=31)
+    rate_text = input(f"  전기요금(원/kWh, 엔터=기본값 {DEFAULT_RATE:g}): ").strip()
+    rate = float(rate_text) if rate_text.replace(".", "", 1).isdigit() else DEFAULT_RATE
+
+    result = {}
+    for name, spec in (("A", spec_a), ("B", spec_b)):
+        gflops = predict_gflops(bundle, spec)
+        cost = monthly_cost(spec["TDP"], hours, days, rate)
+        result[name] = {
+            "gflops": gflops,
+            "cost": cost,
+            "per_1000won": gflops / (cost / 1000),  # 전기요금 1,000원당 성능
+        }
+
+    a, b = result["A"], result["B"]
+    print("\n=== 비교 결과 ===")
+    print(f"{'':<22}{'GPU A':>14}{'GPU B':>14}")
+    print(f"{'예상 성능(GFLOPS)':<20}{a['gflops']:>14,.1f}{b['gflops']:>14,.1f}")
+    print(f"{'월 전기요금(원)':<21}{a['cost']:>14,.0f}{b['cost']:>14,.0f}")
+    print(f"{'1,000원당 성능':<22}{a['per_1000won']:>14,.1f}{b['per_1000won']:>14,.1f}")
+
+    perf_diff = (b["gflops"] - a["gflops"]) / a["gflops"] * 100
+    cost_diff = b["cost"] - a["cost"]
+    print(f"\nGPU B는 A보다 성능이 {perf_diff:+.1f}%, 월 전기요금이 {cost_diff:+,.0f}원 차이납니다.")
+    better = "A" if a["per_1000won"] > b["per_1000won"] else "B"
+    print(f"전기요금 대비 성능은 GPU {better}가 더 좋습니다.")
+    print("※ 전기요금은 TDP를 최대 소비전력으로 가정한 값이라 실제보다 높게 계산될 수 있어요.")
+
+
+# ---------------------------------------------------------------------------
 # 메인
 # ---------------------------------------------------------------------------
 def main():
@@ -134,9 +180,9 @@ def main():
     print(f" 모델: {bundle['best_model_name']} (테스트 R2 = {m['r2']:.3f})")
     print("=" * 50)
 
-    menu = {"1": feature_predict, "2": feature_efficiency}
+    menu = {"1": feature_predict, "2": feature_efficiency, "3": feature_compare}
     while True:
-        print("\n1. GPU 성능 예측\n2. 전력 효율 판정\n0. 종료")
+        print("\n1. GPU 성능 예측\n2. 전력 효율 판정\n3. 두 GPU 비교(성능/전기요금)\n0. 종료")
         choice = input("메뉴 선택: ").strip()
         if choice == "0":
             print("종료합니다.")
@@ -144,7 +190,7 @@ def main():
         if choice in menu:
             menu[choice](bundle)
         else:
-            print("0~2 중에서 선택해 주세요.")
+            print("0~3 중에서 선택해 주세요.")
 
 
 if __name__ == "__main__":
