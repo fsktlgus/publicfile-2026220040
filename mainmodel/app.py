@@ -3,6 +3,7 @@ app.py - GPU 성능 예측 CLI 프로그램 (train.py가 만든 model.joblib을 
 
 세부 기능
   1. GPU 성능(FP32 GFLOPS) 예측
+  2. 전력 효율(GFLOPS/W) 판정: 우수 / 보통 / 낮음
 
 실행: python train.py 로 model.joblib을 먼저 만든 뒤 -> python app.py
 """
@@ -11,6 +12,7 @@ import sys
 from pathlib import Path
 
 import joblib
+import numpy as np
 import pandas as pd
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -98,6 +100,30 @@ def feature_predict(bundle):
 
 
 # ---------------------------------------------------------------------------
+# 세부 기능 2: 전력 효율 판정
+# ---------------------------------------------------------------------------
+def feature_efficiency(bundle):
+    spec = ask_gpu(bundle, "전력 효율 판정")
+    gflops = predict_gflops(bundle, spec)
+    efficiency = gflops / spec["TDP"]
+
+    ref = np.array(bundle["efficiency_ref"])
+    percentile = float((ref < efficiency).mean() * 100)
+    if percentile >= 75:
+        grade = "우수"
+    elif percentile >= 25:
+        grade = "보통"
+    else:
+        grade = "낮음"
+
+    print("\n=== 판정 결과 ===")
+    print(f"예상 성능     : {gflops:,.1f} GFLOPS")
+    print(f"전력 효율     : {efficiency:,.2f} GFLOPS/W")
+    print(f"데이터셋 중앙값: {np.median(ref):,.2f} GFLOPS/W")
+    print(f"효율 순위     : 상위 {100 - percentile:.0f}% -> [{grade}]")
+
+
+# ---------------------------------------------------------------------------
 # 메인
 # ---------------------------------------------------------------------------
 def main():
@@ -108,9 +134,9 @@ def main():
     print(f" 모델: {bundle['best_model_name']} (테스트 R2 = {m['r2']:.3f})")
     print("=" * 50)
 
-    menu = {"1": feature_predict}
+    menu = {"1": feature_predict, "2": feature_efficiency}
     while True:
-        print("\n1. GPU 성능 예측\n0. 종료")
+        print("\n1. GPU 성능 예측\n2. 전력 효율 판정\n0. 종료")
         choice = input("메뉴 선택: ").strip()
         if choice == "0":
             print("종료합니다.")
@@ -118,7 +144,7 @@ def main():
         if choice in menu:
             menu[choice](bundle)
         else:
-            print("0~1 중에서 선택해 주세요.")
+            print("0~2 중에서 선택해 주세요.")
 
 
 if __name__ == "__main__":
